@@ -3,9 +3,21 @@
 import os
 import sys
 
+from config.environment import load_environment
+
 
 def main():
     """Run administrative tasks."""
+    email_backend_was_provided = "EMAIL_BACKEND" in os.environ
+    load_environment()
+    if (
+        len(sys.argv) > 1
+        and sys.argv[1] == "test"
+        and not email_backend_was_provided
+    ):
+        os.environ["EMAIL_BACKEND"] = (
+            "django.core.mail.backends.locmem.EmailBackend"
+        )
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
     try:
         from django.core.management import execute_from_command_line

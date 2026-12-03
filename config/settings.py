@@ -2,6 +2,7 @@ import os
 import secrets
 import warnings
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -41,7 +42,7 @@ if not ALLOWED_HOSTS:
         raise ImproperlyConfigured(
             "DJANGO_ALLOWED_HOSTS must be configured when DJANGO_DEBUG is disabled."
         )
-    ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
+    ALLOWED_HOSTS = ["localhost", ".localhost", "127.0.0.1", "testserver"]
 if any(
     host == "*"
     or any(character in host for character in "/\\?#@")
@@ -96,12 +97,89 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+if DEBUG:
+    try:
+        SQLITE_TIMEOUT = float(os.environ.get("SQLITE_TIMEOUT", "20"))
+    except ValueError as error:
+        raise ImproperlyConfigured("SQLITE_TIMEOUT must be a number.") from error
+    if SQLITE_TIMEOUT <= 0:
+        raise ImproperlyConfigured("SQLITE_TIMEOUT must be positive.")
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+            'OPTIONS': {'timeout': SQLITE_TIMEOUT},
+        }
     }
-}
+else:
+    database_environment = {
+        "DB_NAME": os.environ.get("DB_NAME", "").strip(),
+        "DB_USER": os.environ.get("DB_USER", "").strip(),
+        "DB_PASSWORD": os.environ.get("DB_PASSWORD", ""),
+        "DB_HOST": os.environ.get("DB_HOST", "").strip(),
+        "DB_PORT": os.environ.get("DB_PORT", "").strip(),
+    }
+    missing_database_settings = [
+        name for name, value in database_environment.items() if not value
+    ]
+    if missing_database_settings:
+        raise ImproperlyConfigured(
+            "The following database environment variables are required when "
+            "DJANGO_DEBUG is disabled: "
+            + ", ".join(missing_database_settings)
+        )
+    try:
+        database_port = int(database_environment["DB_PORT"])
+    except ValueError as error:
+        raise ImproperlyConfigured("DB_PORT must be an integer.") from error
+    if database_port < 1:
+        raise ImproperlyConfigured("DB_PORT must be a positive integer.")
+
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': database_environment["DB_NAME"],
+            'USER': database_environment["DB_USER"],
+            'PASSWORD': database_environment["DB_PASSWORD"],
+            'HOST': database_environment["DB_HOST"],
+            'PORT': database_port,
+        }
+    }
+
+if DEBUG:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
+else:
+    redis_url = os.environ.get("REDIS_URL", "").strip()
+    if not redis_url:
+        raise ImproperlyConfigured(
+            "REDIS_URL must be configured when DJANGO_DEBUG is disabled."
+        )
+    try:
+        parsed_redis_url = urlsplit(redis_url)
+        redis_hostname = parsed_redis_url.hostname
+        redis_port = parsed_redis_url.port
+    except ValueError:
+        raise ImproperlyConfigured(
+            "REDIS_URL must be a valid Redis connection URL."
+        ) from None
+    if (
+        parsed_redis_url.scheme not in {"redis", "rediss"}
+        or not redis_hostname
+        or (redis_port is not None and not 1 <= redis_port <= 65535)
+    ):
+        raise ImproperlyConfigured(
+            "REDIS_URL must be a valid Redis connection URL."
+        )
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": redis_url,
+        }
+    }
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
@@ -124,6 +202,151 @@ CSRF_COOKIE_SECURE = not DEBUG
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
 
+delivery_proof_storage_backend = os.environ.get(
+    "DELIVERY_PROOF_STORAGE_BACKEND",
+    "local" if DEBUG else "s3",
+).strip().lower()
+if delivery_proof_storage_backend == "s3":
+    delivery_proof_storage_environment = {
+        "DELIVERY_PROOF_BUCKET_NAME": os.environ.get(
+            "DELIVERY_PROOF_BUCKET_NAME", ""
+        ).strip(),
+        "DELIVERY_PROOF_ENDPOINT_URL": os.environ.get(
+            "DELIVERY_PROOF_ENDPOINT_URL", ""
+        ).strip(),
+        "DELIVERY_PROOF_REGION": os.environ.get(
+            "DELIVERY_PROOF_REGION", ""
+        ).strip(),
+        "DELIVERY_PROOF_ACCESS_KEY_ID": os.environ.get(
+            "DELIVERY_PROOF_ACCESS_KEY_ID", ""
+        ).strip(),
+        "DELIVERY_PROOF_SECRET_ACCESS_KEY": os.environ.get(
+            "DELIVERY_PROOF_SECRET_ACCESS_KEY", ""
+        ),
+    }
+    missing_delivery_proof_settings = [
+        name
+        for name, value in delivery_proof_storage_environment.items()
+        if not value
+    ]
+    if missing_delivery_proof_settings:
+        raise ImproperlyConfigured(
+            "The following environment variables are required for S3 delivery "
+            "proof storage: " + ", ".join(missing_delivery_proof_settings)
+        )
+    if not delivery_proof_storage_environment[
+        "DELIVERY_PROOF_ENDPOINT_URL"
+    ].startswith("https://"):
+        raise ImproperlyConfigured(
+            "DELIVERY_PROOF_ENDPOINT_URL must use HTTPS."
+        )
+    delivery_proof_storage = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": delivery_proof_storage_environment[
+                "DELIVERY_PROOF_BUCKET_NAME"
+            ],
+            "endpoint_url": delivery_proof_storage_environment[
+                "DELIVERY_PROOF_ENDPOINT_URL"
+            ],
+            "region_name": delivery_proof_storage_environment[
+                "DELIVERY_PROOF_REGION"
+            ],
+            "access_key": delivery_proof_storage_environment[
+                "DELIVERY_PROOF_ACCESS_KEY_ID"
+            ],
+            "secret_key": delivery_proof_storage_environment[
+                "DELIVERY_PROOF_SECRET_ACCESS_KEY"
+            ],
+            "default_acl": None,
+            "querystring_auth": True,
+            "file_overwrite": False,
+            "object_parameters": {"CacheControl": "private, no-store"},
+        },
+    }
+elif delivery_proof_storage_backend == "local" and DEBUG:
+    delivery_proof_storage = {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    }
+else:
+    raise ImproperlyConfigured(
+        "DELIVERY_PROOF_STORAGE_BACKEND must be 's3' in production; "
+        "'local' is available only when DJANGO_DEBUG is enabled."
+    )
+
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+    "delivery_proofs": delivery_proof_storage,
+}
+
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+SMTP_EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+EMAIL_BACKEND = os.environ.get(
+    "EMAIL_BACKEND",
+    SMTP_EMAIL_BACKEND
+    if EMAIL_HOST
+    else "django.core.mail.backends.console.EmailBackend",
+).strip()
+CONSOLE_EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+if not EMAIL_BACKEND:
+    raise ImproperlyConfigured("EMAIL_BACKEND must not be empty.")
+if not DEBUG and EMAIL_BACKEND == CONSOLE_EMAIL_BACKEND:
+    raise ImproperlyConfigured(
+        "A non-console email backend must be configured when DEBUG is disabled."
+    )
+if not DEBUG and EMAIL_BACKEND == SMTP_EMAIL_BACKEND and not EMAIL_HOST:
+    raise ImproperlyConfigured(
+        "EMAIL_HOST must be configured for SMTP email delivery when DEBUG is disabled."
+    )
+try:
+    EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+except ValueError as error:
+    raise ImproperlyConfigured("EMAIL_PORT must be an integer.") from error
+if EMAIL_PORT < 1:
+    raise ImproperlyConfigured("EMAIL_PORT must be a positive integer.")
+try:
+    EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "10"))
+except ValueError as error:
+    raise ImproperlyConfigured("EMAIL_TIMEOUT must be an integer.") from error
+if EMAIL_TIMEOUT < 1:
+    raise ImproperlyConfigured("EMAIL_TIMEOUT must be a positive integer.")
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "").strip()
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+
+
+def _email_boolean(name, default):
+    value = os.environ.get(name, default).strip().lower()
+    if value in {"1", "true", "yes"}:
+        return True
+    if value in {"0", "false", "no"}:
+        return False
+    raise ImproperlyConfigured(f"{name} must be set to a boolean value.")
+
+
+EMAIL_USE_TLS = _email_boolean("EMAIL_USE_TLS", "true" if EMAIL_HOST else "false")
+EMAIL_USE_SSL = _email_boolean("EMAIL_USE_SSL", "false")
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured("EMAIL_USE_TLS and EMAIL_USE_SSL cannot both be enabled.")
+DEFAULT_FROM_EMAIL = os.environ.get(
+    "DEFAULT_FROM_EMAIL",
+    "webmaster@localhost",
+).strip()
+if not DEBUG and EMAIL_BACKEND == SMTP_EMAIL_BACKEND:
+    if not EMAIL_HOST_USER or not EMAIL_HOST_PASSWORD.strip():
+        raise ImproperlyConfigured(
+            "EMAIL_HOST_USER and EMAIL_HOST_PASSWORD must be configured for SMTP "
+            "email delivery."
+        )
+    if not DEFAULT_FROM_EMAIL:
+        raise ImproperlyConfigured(
+            "DEFAULT_FROM_EMAIL must be configured for SMTP email delivery."
+        )
+
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework.authentication.TokenAuthentication',
@@ -132,4 +355,12 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    'DEFAULT_THROTTLE_RATES': {
+        'auth_login_ip': '30/minute',
+        'auth_login_identity': '5/minute',
+        'auth_otp_verify_ip': '60/minute',
+        'auth_otp_verify_identity': '10/minute',
+        'auth_otp_resend_ip': '10/minute',
+        'auth_otp_resend_identity': '3/minute',
+    },
 }

@@ -9,8 +9,10 @@ https://docs.djangoproject.com/en/4.2/howto/deployment/wsgi/
 
 import os
 
+from config.environment import load_environment
 from django.core.wsgi import get_wsgi_application
 
+load_environment()
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 
 application = get_wsgi_application()

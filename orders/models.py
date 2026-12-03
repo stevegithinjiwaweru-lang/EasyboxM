@@ -4,6 +4,8 @@ import uuid
 from django.conf import settings
 from django.db import models
 
+from orders.storage import delivery_proof_storage
+
 
 class Order(models.Model):
 
@@ -18,6 +20,7 @@ class Order(models.Model):
         PROCESSING = "PROCESSING", "Processing"
         READY_FOR_PICKUP = "READY_FOR_PICKUP", "Ready for Pickup"
         ASSIGNED = "ASSIGNED", "Assigned to Rider"
+        ACCEPTED = "ACCEPTED", "Accepted by Rider"
         PICKED_UP = "PICKED_UP", "Picked Up"
         IN_TRANSIT = "IN_TRANSIT", "In Transit"
         DELIVERED = "DELIVERED", "Delivered"
@@ -51,6 +54,14 @@ class Order(models.Model):
         "vendors.Vendor",
         on_delete=models.PROTECT,
         related_name="orders"
+    )
+
+    branch = models.ForeignKey(
+        "vendors.VendorBranch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="orders",
     )
 
     source = models.CharField(
@@ -152,6 +163,43 @@ class Order(models.Model):
         return self.order_number
 
 
+ORDER_STATUS_TRANSITIONS = {
+    Order.Status.PENDING: {
+        Order.Status.CONFIRMED,
+        Order.Status.READY_FOR_PICKUP,
+        Order.Status.CANCELLED,
+    },
+    Order.Status.CONFIRMED: {
+        Order.Status.PROCESSING,
+        Order.Status.READY_FOR_PICKUP,
+        Order.Status.CANCELLED,
+    },
+    Order.Status.PROCESSING: {
+        Order.Status.READY_FOR_PICKUP,
+        Order.Status.CANCELLED,
+    },
+    Order.Status.READY_FOR_PICKUP: {
+        Order.Status.ASSIGNED,
+        Order.Status.CANCELLED,
+    },
+    Order.Status.ASSIGNED: {
+        Order.Status.ACCEPTED,
+        Order.Status.PICKED_UP,
+        Order.Status.CANCELLED,
+    },
+    Order.Status.ACCEPTED: {Order.Status.PICKED_UP},
+    Order.Status.PICKED_UP: {Order.Status.IN_TRANSIT},
+    Order.Status.IN_TRANSIT: {
+        Order.Status.DELIVERED,
+        Order.Status.FAILED,
+    },
+}
+
+
+def is_valid_order_status_transition(current_status, new_status):
+    return new_status in ORDER_STATUS_TRANSITIONS.get(current_status, set())
+
+
 class OrderAuditLog(models.Model):
     class Action(models.TextChoices):
         CREATED = "CREATED", "Created"
@@ -182,3 +230,61 @@ class OrderAuditLog(models.Model):
 
     def __str__(self):
         return f"{self.order.order_number}: {self.action}"
+
+
+class RiderDeliveryRecord(models.Model):
+    class Outcome(models.TextChoices):
+        DELIVERED = "DELIVERED", "Delivered"
+        FAILED = "FAILED", "Failed"
+
+    class FailureReason(models.TextChoices):
+        CUSTOMER_UNAVAILABLE = "CUSTOMER_UNAVAILABLE", "Customer unavailable"
+        CUSTOMER_UNREACHABLE = "CUSTOMER_UNREACHABLE", "Customer unreachable"
+        INCORRECT_ADDRESS = "INCORRECT_ADDRESS", "Incorrect address"
+        CUSTOMER_REJECTED = "CUSTOMER_REJECTED", "Customer rejected order"
+        LOCATION_INACCESSIBLE = "LOCATION_INACCESSIBLE", "Location inaccessible"
+        OTHER = "OTHER", "Other"
+
+    order = models.OneToOneField(
+        Order,
+        on_delete=models.PROTECT,
+        related_name="rider_delivery_record",
+    )
+    rider = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="delivery_records",
+    )
+    outcome = models.CharField(max_length=12, choices=Outcome.choices)
+    failure_reason = models.CharField(
+        max_length=32,
+        choices=FailureReason.choices,
+        blank=True,
+    )
+    customer_name = models.CharField(max_length=255, blank=True)
+    comments = models.TextField(blank=True)
+    photo = models.ImageField(
+        upload_to="delivery_proofs/%Y/%m/",
+        storage=delivery_proof_storage,
+        blank=True,
+    )
+    latitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+    longitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+    confirmed_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-confirmed_at",)
+
+    def __str__(self):
+        return f"{self.order.order_number}: {self.outcome}"

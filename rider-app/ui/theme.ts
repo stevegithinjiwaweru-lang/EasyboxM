@@ -1,0 +1,16 @@
+export const colors = {
+  purple: '#5D2E8C',
+  purpleDark: '#3D1D60',
+  pink: '#EC008C',
+  ink: '#17121F',
+  muted: '#647083',
+  background: '#F7F7F8',
+  surface: '#FFFFFF',
+  border: '#E8E5EC',
+  green: '#178A56',
+  greenSoft: '#E8F6EF',
+  orange: '#B9640A',
+  orangeSoft: '#FFF3E4',
+  red: '#C73545',
+  redSoft: '#FDECEF',
+}

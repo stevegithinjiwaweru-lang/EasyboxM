@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "Easybox Riders",
+    "slug": "easybox-riders",
+    "scheme": "easyboxrider",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/easybox-logo.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/easybox-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "com.easybox.riders",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/easybox-logo.png",
+        "backgroundColor": "#ffffff"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Easybox Riders uses the camera to capture proof of delivery.",
+          "photosPermission": "Easybox Riders accesses a photo only when you choose delivery evidence.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Easybox Riders uses your location when confirming a delivery."
+        }
+      ],
+      "expo-notifications",
+      "expo-font"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

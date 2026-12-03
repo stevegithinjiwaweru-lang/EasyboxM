@@ -2,6 +2,7 @@ import uuid
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from django.utils import timezone
 
 
 class UserManager(BaseUserManager):
@@ -42,6 +43,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     last_name = models.CharField(max_length=100)
     role = models.CharField(max_length=20, choices=Role.choices)
     is_active = models.BooleanField(default=True)
+    is_available = models.BooleanField(default=False)
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(auto_now_add=True)
 
@@ -60,3 +62,68 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return f"{self.first_name} {self.last_name} ({self.phone_number})"
+
+
+class EmailLoginOTP(models.Model):
+    challenge_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="email_login_otps",
+    )
+    code_hash = models.CharField(max_length=128)
+    issued_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=("user", "issued_at"))]
+
+
+class UserManagementAuditLog(models.Model):
+    class Action(models.TextChoices):
+        CREATED = "CREATED", "Created"
+        UPDATED = "UPDATED", "Updated"
+        DEACTIVATED = "DEACTIVATED", "Deactivated"
+        PASSWORD_CHANGED = "PASSWORD_CHANGED", "Password changed"
+        VENDOR_ASSOCIATED = "VENDOR_ASSOCIATED", "Vendor associated"
+        VENDOR_UNASSOCIATED = "VENDOR_UNASSOCIATED", "Vendor unassociated"
+
+    actor = models.ForeignKey(
+        "users.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="user_management_actions",
+    )
+    affected_user = models.ForeignKey(
+        "users.User",
+        on_delete=models.PROTECT,
+        related_name="management_audit_logs",
+    )
+    action = models.CharField(max_length=30, choices=Action.choices)
+    previous_values = models.JSONField(default=dict, blank=True)
+    new_values = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.affected_user_id}: {self.action}"
+
+
+def record_user_management_audit(
+    actor,
+    affected_user,
+    action,
+    previous_values=None,
+    new_values=None,
+):
+    return UserManagementAuditLog.objects.create(
+        actor=actor,
+        affected_user=affected_user,
+        action=action,
+        previous_values=previous_values or {},
+        new_values=new_values or {},
+    )

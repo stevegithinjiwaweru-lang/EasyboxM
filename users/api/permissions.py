@@ -9,7 +9,8 @@ def vendor_id_for_user(user):
         return None
 
     if user.role == "DISPATCHER":
-        return user.vendor_id
+        vendor_id = user.vendor_id
+        return _active_vendor_id(vendor_id)
 
     from vendors.models import Vendor
 
@@ -17,17 +18,29 @@ def vendor_id_for_user(user):
         Vendor.objects.filter(vendor_admin=user).values_list("pk", flat=True)
     )
     if user.vendor_id:
-        if Vendor.objects.filter(
-            pk=user.vendor_id,
-            vendor_admin__isnull=False,
-        ).exclude(vendor_admin=user).exists():
-            return None
         if any(vendor_id != user.vendor_id for vendor_id in administered_vendor_ids):
             return None
-        return user.vendor_id
+        return _active_vendor_id(user.vendor_id)
     if len(administered_vendor_ids) == 1:
-        return administered_vendor_ids[0]
+        return _active_vendor_id(administered_vendor_ids[0])
     return None
+
+
+def _active_vendor_id(vendor_id):
+    if vendor_id is None:
+        return None
+    from vendors.models import Vendor
+
+    vendor = Vendor.objects.filter(
+        pk=vendor_id,
+        status=Vendor.Status.ACTIVE,
+    ).first()
+    if vendor is None:
+        return None
+    from vendors.models import VendorOperationalSettings
+
+    settings = VendorOperationalSettings.objects.filter(vendor=vendor).first()
+    return vendor_id if settings is None or settings.vendor_portal_enabled else None
 
 
 class RolePermission(BasePermission):
@@ -67,4 +80,9 @@ class IsSuperAdminOrVendorAdmin(RolePermission):
 class IsActiveUser(BasePermission):
     def has_permission(self, request, view):
         user = request.user
-        return bool(user and user.is_authenticated and user.is_active)
+        if not (user and user.is_authenticated and user.is_active):
+            return False
+        from vendors.tenancy import ensure_user_matches_request_vendor
+
+        ensure_user_matches_request_vendor(request, user)
+        return True
